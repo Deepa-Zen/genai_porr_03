@@ -8,32 +8,47 @@ def get_api_key():
     try:
         from google.colab import userdata
 
-        api_key = userdata.get("GEMINI_API_KEY")
+        api_key = userdata.get("GROQ_API_KEY")
+        if not api_key:
+            api_key = userdata.get("GEMINI_API_KEY")
+        provider = "groq" if api_key and api_key.startswith("gsk_") else "gemini"
     except (ImportError, ModuleNotFoundError):
         load_dotenv()
-        api_key = os.getenv("GEMINI_API_KEY")
+        api_key = os.getenv("GROQ_API_KEY")
+        provider = "groq"
+        if not api_key:
+            api_key = os.getenv("GEMINI_API_KEY")
+            provider = "gemini"
 
     if not api_key:
         raise ValueError(
-            "GEMINI_API_KEY is missing. Add it to Colab Secrets "
-            "or to the local .env file."
+            "API key is missing. Add GROQ_API_KEY or GEMINI_API_KEY "
+            "to Colab Secrets or to the local .env file."
         )
 
-    return api_key
+    return api_key, provider
 
 
 def main():
-    api_key = get_api_key()
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent"
-    )
+    api_key, provider = get_api_key()
 
-    headers = {
-        "x-goog-api-key": api_key,
-        "Content-Type": "application/json",
-    }
+    if provider == "groq":
+        model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+    else:
+        model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent"
+        )
+        headers = {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        }
 
     print("=" * 48)
     print("      PYTHON AI CHATBOT")
@@ -59,24 +74,42 @@ def main():
         if not question:
             continue
 
-        chat_history.append({
-            "role": "user",
-            "parts": [{"text": question}],
-        })
-
-        data = {
-            "systemInstruction": {
-                "parts": [
+        if provider == "groq":
+            chat_history.append({
+                "role": "user",
+                "content": question,
+            })
+            data = {
+                "model": model,
+                "messages": [
                     {
-                        "text": (
+                        "role": "system",
+                        "content": (
                             f"The user's name is {user_name}. "
                             "Remember previous messages in this conversation."
-                        )
-                    }
-                ]
-            },
-            "contents": chat_history,
-        }
+                        ),
+                    },
+                    *chat_history,
+                ],
+            }
+        else:
+            chat_history.append({
+                "role": "user",
+                "parts": [{"text": question}],
+            })
+            data = {
+                "systemInstruction": {
+                    "parts": [
+                        {
+                            "text": (
+                                f"The user's name is {user_name}. "
+                                "Remember previous messages in this conversation."
+                            )
+                        }
+                    ]
+                },
+                "contents": chat_history,
+            }
 
         try:
             response = requests.post(
@@ -92,15 +125,24 @@ def main():
                 continue
 
             result = response.json()
-            answer = result["candidates"][0]["content"]["parts"][0]["text"]
+            if provider == "groq":
+                answer = result["choices"][0]["message"]["content"]
+            else:
+                answer = result["candidates"][0]["content"]["parts"][0]["text"]
 
             print("\nAI:")
             print(answer)
 
-            chat_history.append({
-                "role": "model",
-                "parts": [{"text": answer}],
-            })
+            if provider == "groq":
+                chat_history.append({
+                    "role": "assistant",
+                    "content": answer,
+                })
+            else:
+                chat_history.append({
+                    "role": "model",
+                    "parts": [{"text": answer}],
+                })
 
         except requests.exceptions.RequestException as error:
             print("\nAPI request failed:", error)
